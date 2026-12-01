@@ -1,11 +1,11 @@
 import asyncio
+import subprocess
+import sys
 from datetime import datetime
 import pandas as pd
 import streamlit as st
 from playwright.async_api import async_playwright
 
-# 元のスクリプトから関数をインポートする想定
-# （同一フォルダに combined_race_analyzer日別.py を置く場合）
 from combined_race_analyzer日別 import (
     get_race_list,
     scrape_and_analyze_race,
@@ -19,7 +19,19 @@ target_date_str = selected_date.strftime("%Y%m%d")
 formatted_date = selected_date.strftime("%Y/%m/%d")
 
 
+@st.cache_resource
+def ensure_chromium_installed():
+    subprocess.run(
+        [sys.executable, "-m", "playwright", "install", "chromium"],
+        check=True,
+    )
+    return True
+
+
 async def run_analysis(date_str: str, disp_date: str, progress_bar, status_text):
+    status_text.text("Playwright Chromium を確認中...")
+    ensure_chromium_installed()
+
     async with async_playwright() as p:
         browser = await p.chromium.launch(headless=True)
         context = await browser.new_context(

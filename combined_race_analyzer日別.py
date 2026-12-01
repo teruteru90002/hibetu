@@ -1,5 +1,5 @@
 # ============================================================
-# combined_race_analyzer日別_2.py (完全版・JSエラー＆馬番抽出修正済み・レース名/発走時刻/購入時刻対応)
+# combined_race_analyzer日別.py (完全版・JSエラー＆馬番抽出修正済み・レース名/発走時刻/購入時刻対応)
 # ============================================================
 import sys
 import re
@@ -9,32 +9,6 @@ import pandas as pd
 from bs4 import BeautifulSoup
 from playwright.async_api import async_playwright
 from typing import List, Dict
-
-# ============================================================
-# 実行日付の設定 (YYYYMMDD形式)
-# ============================================================
-if len(sys.argv) > 1 and sys.argv[1].strip():
-    target_input = sys.argv[1].strip().replace("-", "").replace("/", "")
-else:
-    print("============================================================")
-    print(" 対象の「日付」を入力してください。")
-    print(" ※何も入力せずにEnterを押すと「今日」が対象になります。")
-    print("============================================================")
-    target_input = input("日付を入力 (YYYYMMDD): ").strip().replace("-", "").replace("/", "")
-
-if not target_input:
-    target_date_str = datetime.now().strftime("%Y%m%d")
-else:
-    target_date_str = target_input
-
-try:
-    target_dt = datetime.strptime(target_date_str, "%Y%m%d")
-    formatted_date = target_dt.strftime("%Y/%m/%d")
-except ValueError:
-    print(f"エラー: 日付の形式が正しくありません ({target_date_str})。YYYYMMDD 形式で指定してください。", file=sys.stderr)
-    sys.exit(1)
-
-print(f"対象日付: {formatted_date} ({target_date_str}) で処理を開始します。")
 
 PLACE_CODE_MAP = {
     "01": "札幌", "02": "函館", "03": "福島", "04": "新潟", "05": "東京",
@@ -569,9 +543,9 @@ async def scrape_and_analyze_race(page, race, formatted_date):
     return res_dict
 
 # ============================================================
-# メイン処理
+# CLI用メイン処理
 # ============================================================
-async def main():
+async def main(target_date_str: str, formatted_date: str):
     print("============================================================")
     print(" 日別データ画面出力スクリプトを実行中...")
     print("============================================================")
@@ -621,9 +595,29 @@ async def main():
     print("============================================================")
 
 if __name__ == "__main__":
+    if len(sys.argv) > 1 and sys.argv[1].strip():
+        target_input = sys.argv[1].strip().replace("-", "").replace("/", "")
+    else:
+        print("============================================================")
+        print(" 対象の「日付」を入力してください。")
+        print(" ※何も入力せずにEnterを押すと「今日」が対象になります。")
+        print("============================================================")
+        target_input = input("日付を入力 (YYYYMMDD): ").strip().replace("-", "").replace("/", "")
+
+    if not target_input:
+        target_date_str = datetime.now().strftime("%Y%m%d")
+    else:
+        target_date_str = target_input
+
     try:
-        asyncio.run(main())
+        target_dt = datetime.strptime(target_date_str, "%Y%m%d")
+        formatted_date = target_dt.strftime("%Y/%m/%d")
+    except ValueError:
+        print(f"エラー: 日付の形式が正しくありません ({target_date_str})。YYYYMMDD 形式で指定してください。", file=sys.stderr)
+        sys.exit(1)
+
+    print(f"対象日付: {formatted_date} ({target_date_str}) で処理を開始します。")
+    try:
+        asyncio.run(main(target_date_str, formatted_date))
     except Exception as e:
         print(f"\n[ERROR] 実行中にエラーが発生しました: {e}", file=sys.stderr)
-    
-    input("\nPress any key to continue . . .")
