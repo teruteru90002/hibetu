@@ -209,15 +209,19 @@ def calc_purchase_time(start_time: str, minutes_before: int = 10) -> str:
         return "-"
 
 # ============================================================
-# レース一覧取得（レース名・発走時刻も取得）
+# レース一覧取得（レース名・発走時刻も取得 + デバッグログ対応）
 # ============================================================
-async def get_race_list(page, date_str):
+async def get_race_list(page, date_str, debug_logs=None):
     races = {}
     url_db = f"https://db.netkeiba.com/race/list/{date_str}/"
     try:
-        await page.goto(url_db, wait_until="domcontentloaded", timeout=30000)
-        await asyncio.sleep(1.0)
+        resp = await page.goto(url_db, wait_until="domcontentloaded", timeout=30000)
+        await page.wait_for_timeout(1500)
         content = await page.content()
+        if debug_logs is not None:
+            status = resp.status if resp else "None"
+            title = await page.title()
+            debug_logs.append(f"db.netkeiba: status={status}, title='{title}', len={len(content)}")
         soup = BeautifulSoup(content, "html.parser")
         for a in soup.find_all("a", href=re.compile(r"/race/\d{12}/")):
             href = a.get("href", "")
@@ -254,14 +258,19 @@ async def get_race_list(page, date_str):
                                 races[race_id]["レース名"] = race_name
                             if races[race_id]["発走時刻"] == "-" and start_time != "-":
                                 races[race_id]["発走時刻"] = start_time
-    except Exception:
-        pass
+    except Exception as e:
+        if debug_logs is not None:
+            debug_logs.append(f"db.netkeiba error: {e}")
 
     url_race = f"https://race.netkeiba.com/top/race_list.html?kaisai_date={date_str}"
     try:
-        await page.goto(url_race, wait_until="domcontentloaded", timeout=30000)
-        await asyncio.sleep(1.0)
+        resp = await page.goto(url_race, wait_until="domcontentloaded", timeout=30000)
+        await page.wait_for_timeout(1500)
         content = await page.content()
+        if debug_logs is not None:
+            status = resp.status if resp else "None"
+            title = await page.title()
+            debug_logs.append(f"race.netkeiba: status={status}, title='{title}', len={len(content)}")
         soup = BeautifulSoup(content, "html.parser")
         for a in soup.find_all("a", href=re.compile(r"race_id=\d{12}")):
             href = a.get("href", "")
@@ -305,8 +314,9 @@ async def get_race_list(page, date_str):
                                 races[race_id]["レース名"] = race_name
                             if races[race_id]["発走時刻"] == "-" and start_time != "-":
                                 races[race_id]["発走時刻"] = start_time
-    except Exception:
-        pass
+    except Exception as e:
+        if debug_logs is not None:
+            debug_logs.append(f"race.netkeiba error: {e}")
 
     return sorted(list(races.values()), key=lambda x: (x["場所"], x["R"]))
 

@@ -28,19 +28,23 @@ def ensure_chromium_installed():
     return True
 
 
-async def run_analysis(date_str: str, disp_date: str, progress_bar, status_text):
+async def run_analysis(date_str: str, disp_date: str, progress_bar, status_text, debug_logs):
     status_text.text("Playwright Chromium を確認中...")
     ensure_chromium_installed()
 
     async with async_playwright() as p:
-        browser = await p.chromium.launch(headless=True)
+        browser = await p.chromium.launch(
+            headless=True,
+            args=["--no-sandbox", "--disable-dev-shm-usage"],
+        )
         context = await browser.new_context(
-            user_agent="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+            user_agent="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
+            locale="ja-JP",
         )
         page = await context.new_page()
 
         status_text.text(f"{disp_date} のレース一覧を取得中...")
-        races = await get_race_list(page, date_str)
+        races = await get_race_list(page, date_str, debug_logs=debug_logs)
         total = len(races)
         status_text.text(f"検出レース数: {total} 件")
 
@@ -59,15 +63,22 @@ async def run_analysis(date_str: str, disp_date: str, progress_bar, status_text)
 if st.button("分析を実行", type="primary"):
     progress_bar = st.progress(0.0)
     status_text = st.empty()
+    debug_logs = []
 
     try:
-        results = asyncio.run(run_analysis(target_date_str, formatted_date, progress_bar, status_text))
+        results = asyncio.run(
+            run_analysis(target_date_str, formatted_date, progress_bar, status_text, debug_logs)
+        )
     except Exception as e:
         st.error(f"実行エラー: {e}")
+        if debug_logs:
+            st.code("\n".join(debug_logs), language="text")
         st.stop()
 
     if not results:
         st.warning(f"{formatted_date} の対象レースデータが見つかりませんでした。")
+        with st.expander("デバッグログを表示", expanded=True):
+            st.code("\n".join(debug_logs) if debug_logs else "ログなし", language="text")
         st.stop()
 
     df = pd.DataFrame(results)
