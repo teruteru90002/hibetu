@@ -14,7 +14,6 @@ from combined_race_analyzer日別 import (
 st.set_page_config(page_title="日別レース荒れ度アナライザー", layout="wide")
 st.title("日別レース荒れ度アナライザー")
 
-# 日付選択（直近の開催日など任意の日付を指定可能）
 selected_date = st.date_input("対象日付を選択", value=datetime.now())
 target_date_str = selected_date.strftime("%Y%m%d")
 formatted_date = selected_date.strftime("%Y/%m/%d")
@@ -55,7 +54,7 @@ async def block_heavy_resources(route):
 
 
 async def create_lightweight_browser(p):
-    """Streamlit Cloud の低メモリ環境向けに最適化したブラウザを起動"""
+    """Streamlit Cloud 向けに安定したブラウザを起動"""
     browser = await p.chromium.launch(
         headless=True,
         args=[
@@ -63,15 +62,7 @@ async def create_lightweight_browser(p):
             "--disable-setuid-sandbox",
             "--disable-dev-shm-usage",
             "--disable-gpu",
-            "--disable-software-rasterizer",
             "--disable-extensions",
-            "--disable-background-networking",
-            "--disable-default-apps",
-            "--disable-sync",
-            "--no-first-run",
-            "--no-zygote",
-            "--single-process",
-            "--js-flags=--max-old-space-size=256",
         ],
     )
     context = await browser.new_context(
@@ -88,19 +79,21 @@ async def run_analysis(date_str: str, disp_date: str, progress_bar, status_text,
     status_text.text("Playwright Chromium を確認中...")
     ensure_chromium_installed()
 
+    status_text.text(f"{disp_date} のレース一覧を取得中...")
+    races = get_race_list(date_str, debug_logs=debug_logs)
+    total = len(races)
+    status_text.text(f"検出レース数: {total} 件")
+
+    if not races:
+        return []
+
+    all_results = []
     async with async_playwright() as p:
         browser, context, page = await create_lightweight_browser(p)
 
-        status_text.text(f"{disp_date} のレース一覧を取得中...")
-        races = await get_race_list(page, date_str, debug_logs=debug_logs)
-        total = len(races)
-        status_text.text(f"検出レース数: {total} 件")
-
-        all_results = []
         for idx, race in enumerate(races, start=1):
             status_text.text(f"解析中 ({idx}/{total}): {race.get('場所')} {race.get('R')}R")
             try:
-                # ページが閉じていたら再生成してリカバリ
                 if page.is_closed():
                     try:
                         await browser.close()

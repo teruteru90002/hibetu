@@ -5,6 +5,7 @@ import sys
 import re
 import asyncio
 from datetime import datetime, timedelta
+import requests
 import pandas as pd
 from bs4 import BeautifulSoup
 from playwright.async_api import async_playwright
@@ -209,19 +210,21 @@ def calc_purchase_time(start_time: str, minutes_before: int = 10) -> str:
         return "-"
 
 # ============================================================
-# レース一覧取得（レース名・発走時刻も取得 + デバッグログ対応）
+# レース一覧取得（レース名・発走時刻も取得 + requests対応）
 # ============================================================
-async def get_race_list(page, date_str, debug_logs=None):
+def get_race_list(date_str, debug_logs=None):
     races = {}
+    headers = {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+    }
+
     url_db = f"https://db.netkeiba.com/race/list/{date_str}/"
     try:
-        resp = await page.goto(url_db, wait_until="domcontentloaded", timeout=30000)
-        await page.wait_for_timeout(1500)
-        content = await page.content()
+        resp = requests.get(url_db, headers=headers, timeout=20)
+        resp.encoding = resp.apparent_encoding or "EUC-JP"
+        content = resp.text
         if debug_logs is not None:
-            status = resp.status if resp else "None"
-            title = await page.title()
-            debug_logs.append(f"db.netkeiba: status={status}, title='{title}', len={len(content)}")
+            debug_logs.append(f"db.netkeiba: status={resp.status_code}, len={len(content)}")
         soup = BeautifulSoup(content, "html.parser")
         for a in soup.find_all("a", href=re.compile(r"/race/\d{12}/")):
             href = a.get("href", "")
@@ -264,13 +267,11 @@ async def get_race_list(page, date_str, debug_logs=None):
 
     url_race = f"https://race.netkeiba.com/top/race_list.html?kaisai_date={date_str}"
     try:
-        resp = await page.goto(url_race, wait_until="domcontentloaded", timeout=30000)
-        await page.wait_for_timeout(1500)
-        content = await page.content()
+        resp = requests.get(url_race, headers=headers, timeout=20)
+        resp.encoding = resp.apparent_encoding or "EUC-JP"
+        content = resp.text
         if debug_logs is not None:
-            status = resp.status if resp else "None"
-            title = await page.title()
-            debug_logs.append(f"race.netkeiba: status={status}, title='{title}', len={len(content)}")
+            debug_logs.append(f"race.netkeiba: status={resp.status_code}, len={len(content)}")
         soup = BeautifulSoup(content, "html.parser")
         for a in soup.find_all("a", href=re.compile(r"race_id=\d{12}")):
             href = a.get("href", "")
@@ -560,24 +561,24 @@ async def main(target_date_str: str, formatted_date: str):
     print(" 日別データ画面出力スクリプトを実行中...")
     print("============================================================")
 
-    async with async_playwright() as p:
-        browser = await p.chromium.launch(headless=True)
-        context = await browser.new_context(
-            user_agent="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
-        )
-        page = await context.new_page()
+    races = get_race_list(target_date_str)
+    print(f"[{formatted_date}] 検出レース数: {len(races)}")
 
-        races = await get_race_list(page, target_date_str)
-        print(f"[{formatted_date}] 検出レース数: {len(races)}")
-        
-        all_results = []
-        if races:
+    all_results = []
+    if races:
+        async with async_playwright() as p:
+            browser = await p.chromium.launch(headless=True)
+            context = await browser.new_context(
+                user_agent="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+            )
+            page = await context.new_page()
+
             for r in races:
                 res = await scrape_and_analyze_race(page, r, formatted_date)
                 all_results.append(res)
                 await asyncio.sleep(1.0)
 
-        await browser.close()
+            await browser.close()
 
     if not all_results:
         print(f"指定された日付 ({formatted_date}) のレース結果データが見つかりませんでした。")
