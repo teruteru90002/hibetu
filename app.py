@@ -14,6 +14,7 @@ from combined_race_analyzer日別 import (
 st.set_page_config(page_title="日別レース荒れ度アナライザー", layout="wide")
 st.title("日別レース荒れ度アナライザー")
 
+# 日付選択（直近の開催日など任意の日付を指定可能）
 selected_date = st.date_input("対象日付を選択", value=datetime.now())
 target_date_str = selected_date.strftime("%Y%m%d")
 formatted_date = selected_date.strftime("%Y/%m/%d")
@@ -28,20 +29,67 @@ def ensure_chromium_installed():
     return True
 
 
+async def block_heavy_resources(route):
+    """メモリ節約のため画像・CSS・フォント・メディア・広告系リクエストを遮断"""
+    req = route.request
+    if req.resource_type in ("image", "stylesheet", "font", "media", "other"):
+        await route.abort()
+        return
+    url = req.url
+    if any(
+        domain in url
+        for domain in (
+            "google-analytics.com",
+            "googletagmanager.com",
+            "doubleclick.net",
+            "googlesyndication.com",
+            "amazon-adsystem.com",
+            "criteo.com",
+            "twitter.com",
+            "facebook.net",
+        )
+    ):
+        await route.abort()
+        return
+    await route.continue_()
+
+
+async def create_lightweight_browser(p):
+    """Streamlit Cloud の低メモリ環境向けに最適化したブラウザを起動"""
+    browser = await p.chromium.launch(
+        headless=True,
+        args=[
+            "--no-sandbox",
+            "--disable-setuid-sandbox",
+            "--disable-dev-shm-usage",
+            "--disable-gpu",
+            "--disable-software-rasterizer",
+            "--disable-extensions",
+            "--disable-background-networking",
+            "--disable-default-apps",
+            "--disable-sync",
+            "--no-first-run",
+            "--no-zygote",
+            "--single-process",
+            "--js-flags=--max-old-space-size=256",
+        ],
+    )
+    context = await browser.new_context(
+        user_agent="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
+        locale="ja-JP",
+        viewport={"width": 800, "height": 600},
+    )
+    page = await context.new_page()
+    await page.route("**/*", block_heavy_resources)
+    return browser, context, page
+
+
 async def run_analysis(date_str: str, disp_date: str, progress_bar, status_text, debug_logs):
     status_text.text("Playwright Chromium を確認中...")
     ensure_chromium_installed()
 
     async with async_playwright() as p:
-        browser = await p.chromium.launch(
-            headless=True,
-            args=["--no-sandbox", "--disable-dev-shm-usage"],
-        )
-        context = await browser.new_context(
-            user_agent="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
-            locale="ja-JP",
-        )
-        page = await context.new_page()
+        browser, context, page = await create_lightweight_browser(p)
 
         status_text.text(f"{disp_date} のレース一覧を取得中...")
         races = await get_race_list(page, date_str, debug_logs=debug_logs)
@@ -51,12 +99,28 @@ async def run_analysis(date_str: str, disp_date: str, progress_bar, status_text,
         all_results = []
         for idx, race in enumerate(races, start=1):
             status_text.text(f"解析中 ({idx}/{total}): {race.get('場所')} {race.get('R')}R")
-            res = await scrape_and_analyze_race(page, race, disp_date)
-            all_results.append(res)
-            progress_bar.progress(idx / max(total, 1))
-            await asyncio.sleep(1.0)
+            try:
+                # ページが閉じていたら再生成してリカバリ
+                if page.is_closed():
+                    try:
+                        await browser.close()
+                    except Exception:
+                        pass
+                    browser, context, page = await create_lightweight_browser(p)
 
-        await browser.close()
+                res = await scrape_and_analyze_race(page, race, disp_date)
+                all_results.append(res)
+            except Exception as e:
+                debug_logs.append(f"{race.get('場所')} {race.get('R')}R error: {e}")
+
+            progress_bar.progress(idx / max(total, 1))
+            await asyncio.sleep(0.5)
+
+        try:
+            await browser.close()
+        except Exception:
+            pass
+
     return all_results
 
 
@@ -94,6 +158,10 @@ if st.button("分析を実行", type="primary"):
 
     status_text.text("完了しました。")
     st.dataframe(df_safe, use_container_width=True)
+
+    if debug_logs:
+        with st.expander("実行ログ", expanded=False):
+            st.code("\n".join(debug_logs), language="text")
 
     tsv_data = df_safe.to_csv(sep="\t", index=False)
     st.subheader("TSV出力（コピー・ダウンロード用）")
