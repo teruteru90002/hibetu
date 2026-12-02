@@ -66,7 +66,7 @@ async def create_lightweight_browser(p):
         ],
     )
     context = await browser.new_context(
-        user_agent="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
+        user_agent="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
         locale="ja-JP",
         viewport={"width": 800, "height": 600},
     )
@@ -142,19 +142,13 @@ if st.button("分析を実行", type="primary"):
     df["R_num"] = df["R"].str.replace("R", "", regex=False).astype(int)
     df = df.sort_values(by=["場所", "R_num"], ascending=[True, True]).drop(columns=["R_num"])
 
-    tansho_cols = [f"単勝{i}人気" for i in range(1, 19)]
     target_columns = [
         "日付", "場所", "R", "レース名", "発走時刻", "購入時刻",
-        "荒れ度", "荒れスコア", "馬番", "人気", "3連複払戻",
-    ] + tansho_cols
+        "荒れ度", "荒れスコア", "馬番", "人気", "3連複払戻", "単勝1人気",
+    ]
     df_safe = df.reindex(columns=target_columns)
 
     status_text.text("完了しました。")
-    st.dataframe(df_safe, use_container_width=True)
-
-    if debug_logs:
-        with st.expander("実行ログ", expanded=False):
-            st.code("\n".join(debug_logs), language="text")
 
     tsv_data = df_safe.to_csv(sep="\t", index=False)
     st.subheader("TSV出力（コピー・ダウンロード用）")
