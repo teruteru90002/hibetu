@@ -1,5 +1,5 @@
 # ============================================================
-# combined_race_analyzer日別.py (完全版・JSエラー＆馬番抽出修正済み・レース名/発走時刻/購入時刻対応)
+# combined_race_analyzer日別.py (完全版・JS描画待機＆db.netkeibaフォールバック対応)
 # ============================================================
 import sys
 import re
@@ -193,7 +193,7 @@ def clean_race_name(raw_name: str, race_no: int) -> str:
 def extract_start_time(text: str) -> str:
     if not text:
         return "-"
-    m = re.search(r"\b([01]?\d|2[0-3]):([0-5]\d)\b", text)
+    m = re.search(r"([01]?\d|2[0-3]):([0-5]\d)", text)
     if m:
         hour = int(m.group(1))
         minute = m.group(2)
@@ -215,7 +215,8 @@ def calc_purchase_time(start_time: str, minutes_before: int = 10) -> str:
 def get_race_list(date_str, debug_logs=None):
     races = {}
     headers = {
-        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
+        "Referer": "https://race.netkeiba.com/top/"
     }
 
     url_db = f"https://db.netkeiba.com/race/list/{date_str}/"
@@ -246,7 +247,9 @@ def get_race_list(date_str, debug_logs=None):
                                 candidate = name_el.get("title") or name_el.get_text(" ", strip=True)
                                 race_name = clean_race_name(candidate, race_no)
 
-                        start_time = extract_start_time(parent_text) or extract_start_time(link_text)
+                        start_time = extract_start_time(parent_text)
+                        if start_time == "-":
+                            start_time = extract_start_time(link_text)
 
                         if race_id not in races:
                             races[race_id] = {
@@ -300,7 +303,9 @@ def get_race_list(date_str, debug_logs=None):
                             if time_el:
                                 start_time = extract_start_time(time_el.get_text(" ", strip=True))
                         if start_time == "-":
-                            start_time = extract_start_time(parent_text) or extract_start_time(link_text)
+                            start_time = extract_start_time(parent_text)
+                        if start_time == "-":
+                            start_time = extract_start_time(link_text)
 
                         if race_id not in races:
                             races[race_id] = {
@@ -322,6 +327,85 @@ def get_race_list(date_str, debug_logs=None):
     return sorted(list(races.values()), key=lambda x: (x["場所"], x["R"]))
 
 # ============================================================
+# db.netkeiba からの確定オッズ・結果フォールバック取得 (requests)
+# ============================================================
+def fetch_db_fallback(race_id: str, race_no: int) -> Dict:
+    """
+    race.netkeiba側で取得できなかった場合（過去レース・確定後など）に
+    db.netkeiba.com/race/{race_id}/ から単勝オッズ・着順・3連複払戻を取得する
+    """
+    fallback = {
+        "pairs": [],
+        "h1": None, "h2": None, "h3": None,
+        "p1": None, "p2": None, "p3": None,
+        "payout": None,
+        "raceName": None,
+        "raceData": None,
+    }
+    url = f"https://db.netkeiba.com/race/{race_id}/"
+    headers = {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
+    }
+    try:
+        resp = requests.get(url, headers=headers, timeout=15)
+        if resp.status_code != 200:
+            return fallback
+        resp.encoding = resp.apparent_encoding or "EUC-JP"
+        soup = BeautifulSoup(resp.text, "html.parser")
+
+        name_el = soup.select_one(".racedata h1, .data_intro h1")
+        if name_el:
+            fallback["raceName"] = clean_race_name(name_el.get_text(" ", strip=True), race_no)
+        data_el = soup.select_one(".racedata p, .data_intro p")
+        if data_el:
+            fallback["raceData"] = data_el.get_text(" ", strip=True)
+
+        result_table = soup.select_one("table.race_table_01")
+        if result_table:
+            headers_th = [th.get_text(strip=True) for th in result_table.select("tr th")]
+            idx_rank = next((i for i, h in enumerate(headers_th) if "着順" in h), 0)
+            idx_umaban = next((i for i, h in enumerate(headers_th) if h == "馬番"), 2)
+            idx_odds = next((i for i, h in enumerate(headers_th) if h == "単勝"), -1)
+            idx_pop = next((i for i, h in enumerate(headers_th) if "人気" in h), -1)
+
+            for tr in result_table.select("tr")[1:]:
+                tds = tr.select("td")
+                if len(tds) <= max(idx_rank, idx_umaban):
+                    continue
+                rank_txt = tds[idx_rank].get_text(strip=True)
+                umaban_txt = tds[idx_umaban].get_text(strip=True)
+                if not umaban_txt.isdigit():
+                    continue
+                umaban = int(umaban_txt)
+
+                pop_txt = tds[idx_pop].get_text(strip=True) if 0 <= idx_pop < len(tds) else ""
+                if rank_txt in ("1", "2", "3"):
+                    fallback[f"h{rank_txt}"] = str(umaban)
+                    if pop_txt.isdigit():
+                        fallback[f"p{rank_txt}"] = pop_txt
+
+                if 0 <= idx_odds < len(tds):
+                    odds_txt = tds[idx_odds].get_text(strip=True)
+                    if re.match(r"^\d+\.\d+$", odds_txt):
+                        odds_val = float(odds_txt)
+                        if 1.0 <= odds_val < 9999.0:
+                            fallback["pairs"].append({"umaban": umaban, "odds": odds_val})
+
+        for tr in soup.select("table.pay_table_01 tr"):
+            th = tr.select_one("th")
+            if th and re.search(r"(3連複|三連複)", th.get_text(strip=True)):
+                tds = tr.select("td")
+                if len(tds) >= 2:
+                    pay_txt = tds[1].get_text(" ", strip=True)
+                    m = re.search(r"([\d,]+)", pay_txt)
+                    if m:
+                        fallback["payout"] = m.group(1).replace(",", "")
+                break
+    except Exception:
+        pass
+    return fallback
+
+# ============================================================
 # 単勝オッズ解析＆結果取得の統合関数
 # ============================================================
 async def scrape_and_analyze_race(page, race, formatted_date):
@@ -331,12 +415,25 @@ async def scrape_and_analyze_race(page, race, formatted_date):
     race_name = race.get("レース名") or "-"
     start_time = race.get("発走時刻") or "-"
 
-    # 単勝オッズの取得 (type=b1) と馬番・オッズの正確なペア抽出
+    # 1. 単勝オッズの取得 (race.netkeiba.com/odds/index.html?type=b1)
     t_url = f"https://race.netkeiba.com/odds/index.html?type=b1&race_id={race_id}"
-    unique_sorted_pairs = []
+    tansho_pairs = []
     try:
-        await page.goto(t_url, wait_until="domcontentloaded", timeout=20000)
-        await asyncio.sleep(1.0)
+        await page.goto(t_url, wait_until="domcontentloaded", timeout=25000)
+        # JSによってオッズの数値（例: 2.8）が実際に描画されるまで最大8秒待機
+        try:
+            await page.wait_for_function(
+                r"""() => {
+                    const els = document.querySelectorAll("td.Odds, td.Odds_Value, span[id^='odds-'], td[class*='Odds']");
+                    for (const el of els) {
+                        if (/^\d+\.\d+$/.test(el.innerText.trim())) return true;
+                    }
+                    return false;
+                }""",
+                timeout=8000
+            )
+        except Exception:
+            await asyncio.sleep(1.5)
 
         meta_odds_page = await page.evaluate(r"""() => {
             const nameEl = document.querySelector('.RaceName, .race_name');
@@ -419,40 +516,10 @@ async def scrape_and_analyze_race(page, race, formatted_date):
             });
             return list;
         }""")
-
-        # オッズ昇順、同オッズの場合は馬番昇順でソートして重複を排除
-        sorted_pairs = sorted(tansho_pairs, key=lambda x: (x["odds"], x["umaban"]))
-        seen_umaban = set()
-        for p in sorted_pairs:
-            if p["umaban"] not in seen_umaban:
-                seen_umaban.add(p["umaban"])
-                unique_sorted_pairs.append(p)
-
     except Exception:
         pass
 
-    sorted_tansho = [p["odds"] for p in unique_sorted_pairs]
-    
-    roughness = "データ不足"
-    rough_score = 0.0
-    if len(sorted_tansho) >= 5:
-        try:
-            analysis = analyze_race(sorted_tansho)
-            roughness = analysis["荒れ度"]
-            rough_score = analysis["荒れスコア"]
-        except Exception:
-            pass
-
-    tansho_popularity_dict = {}
-    for i in range(1, 19):
-        key_name = f"単勝{i}人気"
-        if i <= len(unique_sorted_pairs):
-            p = unique_sorted_pairs[i-1]
-            tansho_popularity_dict[key_name] = f"{p['umaban']}({p['odds']})"
-        else:
-            tansho_popularity_dict[key_name] = "-"
-
-    # レース結果（馬番、人気、3連複払戻）＋レース名・発走時刻補完の取得
+    # 2. レース結果（馬番、人気、3連複払戻）＋レース名・発走時刻補完の取得
     result_data = {
         "h1": None, "h2": None, "h3": None,
         "p1": None, "p2": None, "p3": None,
@@ -462,8 +529,8 @@ async def scrape_and_analyze_race(page, race, formatted_date):
     }
     result_url = f"https://race.netkeiba.com/race/result.html?race_id={race_id}"
     try:
-        await page.goto(result_url, wait_until="domcontentloaded", timeout=20000)
-        await asyncio.sleep(0.5)
+        await page.goto(result_url, wait_until="domcontentloaded", timeout=25000)
+        await asyncio.sleep(0.8)
 
         extracted = await page.evaluate(r"""() => {
             const data = {
@@ -483,11 +550,11 @@ async def scrape_and_analyze_race(page, race, formatted_date):
                 || document.querySelector('table.RaceTable01');
 
             if (table) {
-                const headers = Array.from(table.querySelectorAll('thead th')).map(th => norm(th.innerText));
+                const headers = Array.from(table.querySelectorAll('thead th, tr:first-child th')).map(th => norm(th.innerText));
                 const idxRank = headers.findIndex(h => h.includes('着順'));
                 const idxHorse = headers.findIndex(h => h === '馬番');
                 const idxPopular = headers.findIndex(h => h === '人気' || h.includes('人気'));
-                for (const row of table.querySelectorAll('tbody tr')) {
+                for (const row of table.querySelectorAll('tbody tr, tr')) {
                     const cells = Array.from(row.querySelectorAll('td'));
                     if (!cells.length) continue;
                     const get = i => i >= 0 && cells[i] ? norm(cells[i].innerText) : '';
@@ -521,6 +588,70 @@ async def scrape_and_analyze_race(page, race, formatted_date):
             result_data.update(extracted)
     except Exception:
         pass
+
+    # 3. オッズや結果が不足している場合は db.netkeiba.com からフォールバック取得
+    if len(tansho_pairs) < 5 or not result_data.get("h1") or start_time == "-":
+        fb = await asyncio.to_thread(fetch_db_fallback, race_id, race_no)
+        if len(tansho_pairs) < 5 and len(fb["pairs"]) >= 5:
+            tansho_pairs = fb["pairs"]
+        for k in ("h1", "h2", "h3", "p1", "p2", "p3", "payout"):
+            if not result_data.get(k) and fb.get(k):
+                result_data[k] = fb[k]
+        if race_name == "-" and fb.get("raceName"):
+            race_name = fb["raceName"]
+        if start_time == "-" and fb.get("raceData"):
+            start_time = extract_start_time(fb["raceData"])
+
+    # 4. それでも発走時刻やレース名が無い場合は出馬表ページ(shutuba.html)から補完
+    if start_time == "-" or race_name == "-":
+        shutuba_url = f"https://race.netkeiba.com/race/shutuba.html?race_id={race_id}"
+        try:
+            await page.goto(shutuba_url, wait_until="domcontentloaded", timeout=20000)
+            meta_shutuba = await page.evaluate(r"""() => {
+                const nameEl = document.querySelector('.RaceName, .race_name');
+                const dataEl = document.querySelector('.RaceData01, .race_data_01');
+                return {
+                    raceName: nameEl ? nameEl.innerText.trim() : '',
+                    raceData: dataEl ? dataEl.innerText.trim() : ''
+                };
+            }""")
+            if meta_shutuba:
+                if race_name == "-" and meta_shutuba.get("raceName"):
+                    race_name = clean_race_name(meta_shutuba["raceName"], race_no)
+                if start_time == "-" and meta_shutuba.get("raceData"):
+                    start_time = extract_start_time(meta_shutuba["raceData"])
+        except Exception:
+            pass
+
+    # オッズ昇順、同オッズの場合は馬番昇順でソートして重複を排除
+    unique_sorted_pairs = []
+    sorted_pairs = sorted(tansho_pairs, key=lambda x: (x["odds"], x["umaban"]))
+    seen_umaban = set()
+    for p in sorted_pairs:
+        if p["umaban"] not in seen_umaban:
+            seen_umaban.add(p["umaban"])
+            unique_sorted_pairs.append(p)
+
+    sorted_tansho = [p["odds"] for p in unique_sorted_pairs]
+    
+    roughness = "データ不足"
+    rough_score = 0.0
+    if len(sorted_tansho) >= 5:
+        try:
+            analysis = analyze_race(sorted_tansho)
+            roughness = analysis["荒れ度"]
+            rough_score = analysis["荒れスコア"]
+        except Exception:
+            pass
+
+    tansho_popularity_dict = {}
+    for i in range(1, 19):
+        key_name = f"単勝{i}人気"
+        if i <= len(unique_sorted_pairs):
+            p = unique_sorted_pairs[i-1]
+            tansho_popularity_dict[key_name] = f"{p['umaban']}({p['odds']})"
+        else:
+            tansho_popularity_dict[key_name] = "-"
 
     if race_name == "-" and result_data.get("raceName"):
         race_name = clean_race_name(result_data["raceName"], race_no)
@@ -567,16 +698,24 @@ async def main(target_date_str: str, formatted_date: str):
     all_results = []
     if races:
         async with async_playwright() as p:
-            browser = await p.chromium.launch(headless=True)
+            browser = await p.chromium.launch(
+                headless=True,
+                args=["--disable-blink-features=AutomationControlled"]
+            )
             context = await browser.new_context(
-                user_agent="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+                user_agent="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
+                locale="ja-JP",
+                timezone_id="Asia/Tokyo"
+            )
+            await context.add_init_script(
+                "Object.defineProperty(navigator, 'webdriver', {get: () => undefined})"
             )
             page = await context.new_page()
 
             for r in races:
                 res = await scrape_and_analyze_race(page, r, formatted_date)
                 all_results.append(res)
-                await asyncio.sleep(1.0)
+                await asyncio.sleep(1.5)
 
             await browser.close()
 
