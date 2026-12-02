@@ -1,5 +1,5 @@
 # ============================================================
-# combined_race_analyzer日別.py (完全版・JS描画待機＆db.netkeibaフォールバック対応)
+# combined_race_analyzer日別.py (完全版・TSVのみ出力・単勝1人気まで)
 # ============================================================
 import sys
 import re
@@ -420,7 +420,6 @@ async def scrape_and_analyze_race(page, race, formatted_date):
     tansho_pairs = []
     try:
         await page.goto(t_url, wait_until="domcontentloaded", timeout=25000)
-        # JSによってオッズの数値（例: 2.8）が実際に描画されるまで最大8秒待機
         try:
             await page.wait_for_function(
                 r"""() => {
@@ -644,14 +643,11 @@ async def scrape_and_analyze_race(page, race, formatted_date):
         except Exception:
             pass
 
-    tansho_popularity_dict = {}
-    for i in range(1, 19):
-        key_name = f"単勝{i}人気"
-        if i <= len(unique_sorted_pairs):
-            p = unique_sorted_pairs[i-1]
-            tansho_popularity_dict[key_name] = f"{p['umaban']}({p['odds']})"
-        else:
-            tansho_popularity_dict[key_name] = "-"
+    if len(unique_sorted_pairs) >= 1:
+        p1_odds = unique_sorted_pairs[0]
+        tansho_1st_str = f"{p1_odds['umaban']}({p1_odds['odds']})"
+    else:
+        tansho_1st_str = "-"
 
     if race_name == "-" and result_data.get("raceName"):
         race_name = clean_race_name(result_data["raceName"], race_no)
@@ -668,7 +664,7 @@ async def scrape_and_analyze_race(page, race, formatted_date):
     p2 = str(int(result_data["p2"])) if result_data.get("p2") and str(result_data["p2"]).isdigit() else (result_data.get("p2") or "-")
     p3 = str(int(result_data["p3"])) if result_data.get("p3") and str(result_data["p3"]).isdigit() else (result_data.get("p3") or "-")
 
-    res_dict = {
+    return {
         "日付": formatted_date,
         "場所": place_str,
         "R": f"{race_no}R",
@@ -680,20 +676,15 @@ async def scrape_and_analyze_race(page, race, formatted_date):
         "馬番": f"{h1},{h2},{h3}",
         "人気": f"{p1},{p2},{p3}",
         "3連複払戻": result_data.get("payout") or "-",
+        "単勝1人気": tansho_1st_str,
     }
-    res_dict.update(tansho_popularity_dict)
-    return res_dict
 
 # ============================================================
 # CLI用メイン処理
 # ============================================================
 async def main(target_date_str: str, formatted_date: str):
-    print("============================================================")
-    print(" 日別データ画面出力スクリプトを実行中...")
-    print("============================================================")
-
     races = get_race_list(target_date_str)
-    print(f"[{formatted_date}] 検出レース数: {len(races)}")
+    print(f"[{formatted_date}] 検出レース数: {len(races)}", file=sys.stderr)
 
     all_results = []
     if races:
@@ -720,7 +711,7 @@ async def main(target_date_str: str, formatted_date: str):
             await browser.close()
 
     if not all_results:
-        print(f"指定された日付 ({formatted_date}) のレース結果データが見つかりませんでした。")
+        print(f"指定された日付 ({formatted_date}) のレース結果データが見つかりませんでした。", file=sys.stderr)
         return
 
     df = pd.DataFrame(all_results)
@@ -728,31 +719,22 @@ async def main(target_date_str: str, formatted_date: str):
     df = df.sort_values(by=["場所", "R_num"], ascending=[True, True])
     df = df.drop(columns=["R_num"])
 
-    tansho_cols = [f"単勝{i}人気" for i in range(1, 19)]
     target_columns = [
         "日付", "場所", "R", "レース名", "発走時刻", "購入時刻",
-        "荒れ度", "荒れスコア", "馬番", "人気", "3連複払戻"
-    ] + tansho_cols
+        "荒れ度", "荒れスコア", "馬番", "人気", "3連複払戻", "単勝1人気"
+    ]
     
     df_safe = df.reindex(columns=target_columns)
 
-    print("\n============================================================")
-    print(" 処理結果（画面出力）")
-    print("============================================================")
-    print(df_safe.to_csv(sep='\t', index=False))
-    print("============================================================")
-    print(" 処理が完了しました。")
-    print("============================================================")
+    # TSVデータのみを標準出力へ出力
+    print(df_safe.to_csv(sep='\t', index=False).rstrip())
 
 if __name__ == "__main__":
     if len(sys.argv) > 1 and sys.argv[1].strip():
         target_input = sys.argv[1].strip().replace("-", "").replace("/", "")
     else:
-        print("============================================================")
-        print(" 対象の「日付」を入力してください。")
-        print(" ※何も入力せずにEnterを押すと「今日」が対象になります。")
-        print("============================================================")
-        target_input = input("日付を入力 (YYYYMMDD): ").strip().replace("-", "").replace("/", "")
+        print("日付を入力 (YYYYMMDD / 未入力で今日): ", end="", file=sys.stderr, flush=True)
+        target_input = sys.stdin.readline().strip().replace("-", "").replace("/", "")
 
     if not target_input:
         target_date_str = datetime.now().strftime("%Y%m%d")
@@ -766,8 +748,7 @@ if __name__ == "__main__":
         print(f"エラー: 日付の形式が正しくありません ({target_date_str})。YYYYMMDD 形式で指定してください。", file=sys.stderr)
         sys.exit(1)
 
-    print(f"対象日付: {formatted_date} ({target_date_str}) で処理を開始します。")
     try:
         asyncio.run(main(target_date_str, formatted_date))
     except Exception as e:
-        print(f"\n[ERROR] 実行中にエラーが発生しました: {e}", file=sys.stderr)
+        print(f"[ERROR] 実行中にエラーが発生しました: {e}", file=sys.stderr)
